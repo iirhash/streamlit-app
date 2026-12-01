@@ -19,7 +19,9 @@ log = logging.getLogger(__name__)
 # ── MODEL CONFIGURATION ───────────────────────────────────────
 # Change this one line to switch models across the entire system
 
-MODEL_PATH = "roboflow:piston-surface-defect-1-gjys9/11"
+# New clean project (1 Dec 2026): collector_shoe / wear / scuff marks, greyscale, YOLOv11n
+# Previous model: "roboflow:piston-surface-defect-1-gjys9/11"
+MODEL_PATH = "roboflow:imans-workspace-b8rvl/collector-shoe-defects-1-yolo11n-t1"
 
 # ── Roboflow API settings ──────────────────────────────────────
 # Key is NOT stored in code. It is read from:
@@ -82,6 +84,8 @@ MODEL_INFO = {
                     "name": "Workshop Collector Shoe v11",     "trained": True,  "version": "v11"},
     "roboflow:piston-surface-defect-1-gjys9/16": {
                     "name": "Workshop Collector Shoe v16",     "trained": True,  "version": "v16"},
+    "roboflow:imans-workspace-b8rvl/collector-shoe-defects-1-yolo11n-t1": {
+                    "name": "Collector Shoe Defects (clean set)", "trained": True,  "version": "new-v1"},
     "lrt_model.pt": {"name": "LRT Custom Model",               "trained": True,  "version": "v1.0"},
 }
 
@@ -91,8 +95,8 @@ SCUFF_MARKS_THRESHOLD       = 0.50  # lower threshold for scuff marks — visual
 
 # ── Auto-Retrain Pipeline Settings ────────────────────────────
 RETRAIN_THRESHOLD    = 30    # trigger retrain notification after this many new captures
-ROBOFLOW_PROJECT     = "piston-surface-defect-1-gjys9"
-ROBOFLOW_WORKSPACE   = "iman-irhash"
+ROBOFLOW_PROJECT     = "collector-shoe-defects"     # new project (old: piston-surface-defect-1-gjys9)
+ROBOFLOW_WORKSPACE   = "imans-workspace-b8rvl"      # new workspace (old: iman-irhash)
 
 
 def increment_capture_count(supabase):
@@ -231,7 +235,9 @@ class _RoboflowHTTPModel:
     """Fallback: calls Roboflow's hosted detect endpoint directly when the
     roboflow package returns no model object. Same predict(...).json() shape."""
     def __init__(self, model_id):
-        self.url = f"https://detect.roboflow.com/{model_id}"
+        # Serverless API accepts both new IDs ({workspace}/{model-slug})
+        # and legacy IDs ({project}/{version})
+        self.url = f"{ROBOFLOW_API_URL}/{model_id}"
 
     def predict(self, image_path, confidence=20, overlap=30):
         import base64, requests
@@ -239,7 +245,10 @@ class _RoboflowHTTPModel:
             img_b64 = base64.b64encode(f.read()).decode("ascii")
         resp = requests.post(
             self.url,
-            params={"api_key": ROBOFLOW_API_KEY, "confidence": confidence, "overlap": overlap},
+            # Sent as fractions (0.20 / 0.30); the app applies its own thresholds afterwards
+            params={"api_key": ROBOFLOW_API_KEY,
+                    "confidence": confidence / 100 if confidence > 1 else confidence,
+                    "overlap":    overlap / 100 if overlap > 1 else overlap},
             data=img_b64,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=60,
@@ -265,6 +274,18 @@ def load_model():
             from roboflow import Roboflow
             model_id = _get_roboflow_model_id()
             project, version = model_id.rsplit("/", 1)
+
+            # New-style model ID (e.g. workspace/collector-shoe-defects-1-yolo11n-t1)
+            # has no numeric version -> call the Serverless API directly
+            if not version.isdigit():
+                if not ROBOFLOW_API_KEY:
+                    _last_load_error = "ROBOFLOW_API_KEY not set"
+                    return None
+                model = _RoboflowHTTPModel(model_id)
+                _model_cache[MODEL_PATH] = model
+                log.info(f"Roboflow model ready (Serverless API): {model_id}")
+                return model
+
             rf      = Roboflow(api_key=ROBOFLOW_API_KEY)
             model   = rf.workspace(ROBOFLOW_WORKSPACE).project(project).version(int(version)).model
             if model is None:
@@ -441,6 +462,7 @@ def _draw_roboflow_boxes(image, predictions):
         "wear":    (0,  165,  255),   # orange
         "scratch": (0,  165,  255),   # orange
         "pore":    (0,  255,  255),   # yellow
+        "scuff marks": (255, 0,  0),  # blue
         "default": (128, 0,  128),    # purple
     }
 
@@ -465,7 +487,7 @@ def _draw_roboflow_boxes(image, predictions):
 
 def get_shoe_bbox(predictions, image_width, image_height):
     """
-    Extracts the collector_shoe bounding box from v11 predictions.
+    Extracts the collector_shoe bounding box from the model predictions.
     Returns (x1, y1, x2, y2) pixel coordinates with 5% padding,
     or None if no collector_shoe detection found.
     Used for auto-cropping the frame to the shoe surface.
