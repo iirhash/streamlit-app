@@ -85,7 +85,7 @@ MODEL_INFO = {
     "roboflow:piston-surface-defect-1-gjys9/16": {
                     "name": "Workshop Collector Shoe v16",     "trained": True,  "version": "v16"},
     "roboflow:imans-workspace-b8rvl/collector-shoe-defects-1-yolo11n-t1": {
-                    "name": "Collector Shoe Defects (clean set)", "trained": True,  "version": "new-v1"},
+                    "name": "Collector Shoe Defects (clean set)", "trained": True,  "version": "1"},
     "lrt_model.pt": {"name": "LRT Custom Model",               "trained": True,  "version": "v1.0"},
 }
 
