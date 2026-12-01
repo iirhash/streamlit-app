@@ -48,7 +48,7 @@ CAPTURE_ANGLES = [
 
 
 def _apply_pipeline(image_bytes):
-    """Apply greyscale + CLAHE + sharpen pipeline to uploaded image.
+    """Apply greyscale pipeline to uploaded image (matches model training).
     Auto-rotates portrait images to landscape for consistent display."""
     nparr  = np.frombuffer(image_bytes, np.uint8)
     frame  = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
@@ -69,22 +69,13 @@ def _apply_pipeline(image_bytes):
         frame = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_AREA)
         print(f"  → Resized from ({w}x{h}) to ({target_w}x{target_h}) for YOLO consistency")
 
-    # Grey world balance
-    result = frame.astype(np.float32)
-    avg_b, avg_g, avg_r = (result[:, :, i].mean() for i in range(3))
-    avg_gray = (avg_b + avg_g + avg_r) / 3
-    result[:, :, 0] *= avg_gray / max(avg_b, 1)
-    result[:, :, 1] *= avg_gray / max(avg_g, 1)
-    result[:, :, 2] *= avg_gray / max(avg_r, 1)
-    frame = result.clip(0, 255).astype(np.uint8)
-
-    # Greyscale + CLAHE + Sharpen
+    # Greyscale only — matches the training images of the current model
+    # (Roboflow preprocessing: Auto-Orient, Resize, Grayscale).
+    # Grey-world balance, CLAHE and sharpening were removed on 1 Dec 2026:
+    # they made photos look different from the training set and lowered
+    # wear confidence compared with Roboflow's own test.
     grey      = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    clahe     = cv2.createCLAHE(clipLimit=0.5, tileGridSize=(8, 8))
-    grey_eq   = clahe.apply(grey)
-    blurred   = cv2.GaussianBlur(grey_eq, (0, 0), 3)
-    sharpened = cv2.addWeighted(grey_eq, 1 + 1.5, blurred, -1.5, 0)
-    processed = cv2.cvtColor(sharpened, cv2.COLOR_GRAY2BGR)
+    processed = cv2.cvtColor(grey, cv2.COLOR_GRAY2BGR)  # 3 channels for YOLO
 
     # Save to temp file for YOLO
     timestamp  = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
