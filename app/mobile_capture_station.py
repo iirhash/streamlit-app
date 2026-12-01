@@ -2,7 +2,7 @@
 # ── Mobile Phone Capture Station ──────────────────────────────
 # Allows technicians to use their phone camera directly in the
 # browser to capture collector shoe inspection photos.
-# Uses st.camera_input() to open phone camera in browser.
+# Uses st.file_uploader() so the phone camera app takes a full-quality photo.
 #
 # States:
 #   tips      → Capture tips (3-angle instructions)
@@ -61,13 +61,14 @@ def _apply_pipeline(image_bytes):
         frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
         print(f"  → Portrait detected ({w}x{h}) — rotated to landscape (anti-clockwise)")
 
-    # Resize to DJI-like resolution (1280x720) for consistent YOLO performance
-    # Phone cameras capture at much higher resolution than DJI training data
-    target_w, target_h = 1280, 720
+    # Scale down so the long side is at most 1280 px (keeps upload size small).
+    # Aspect ratio is kept — the photo is not stretched.
     h, w = frame.shape[:2]
-    if w != target_w or h != target_h:
-        frame = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_AREA)
-        print(f"  → Resized from ({w}x{h}) to ({target_w}x{target_h}) for YOLO consistency")
+    scale = 1280 / max(h, w)
+    if scale < 1:
+        new_w, new_h = int(w * scale), int(h * scale)
+        frame = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        print(f"  → Resized from ({w}x{h}) to ({new_w}x{new_h})")
 
     # Greyscale only — matches the training images of the current model
     # (Roboflow preprocessing: Auto-Orient, Resize, Grayscale).
@@ -293,7 +294,7 @@ def show():
             """
         )
         st.warning("⚠️ All 3 captures are required — there is no skip option.")
-        st.info("📷 Your phone camera will open directly in the browser — no app needed.")
+        st.info("📷 For each capture, tap Browse files → Take Photo to use your phone camera.")
 
         if st.button("✅ Got it — Continue to Session Setup", type="primary", use_container_width=True):
             st.session_state["mc_state"] = "setup"
@@ -490,28 +491,21 @@ def show():
 
         st.markdown(f"**Asset:** {asset_id}  |  **Technician:** {tech_name}")
 
-        # Pause between angles so the browser fully releases the previous
-        # camera before a new one opens (opening too fast froze the camera
-        # and triggered the browser permission prompt).
-        if not st.session_state.get("mc_camera_ready", True):
+        # Full-quality photo from the phone's own camera.
+        # On a phone, tapping "Browse files" offers "Take Photo" / "Camera".
+        # (st.camera_input was replaced on 1 Dec 2026 — its low-quality
+        # snapshot washed out wear and scuff detail and lowered AI confidence.)
+        if st.session_state.get("mc_camera_ready", True) is False:
             st.success(f"✅ Capture {capture_num - 1}/{TOTAL_CAPTURES} saved.")
-            st.info("Move the phone to the angle shown above, then tap **Open Camera**.")
-            if st.button(f"📷 Open Camera — Capture {capture_num}/{TOTAL_CAPTURES}",
-                         type="primary", use_container_width=True):
-                st.session_state["mc_camera_ready"] = True
-                st.rerun()
-            photo = None
-        else:
-            retry = st.session_state.get("mc_cam_retry", 0)
-            photo = st.camera_input(
-                f"📸 Take photo — Capture {capture_num}/{TOTAL_CAPTURES}",
-                key=f"mc_camera_{capture_num}_{retry}"
-            )
-            if photo is None:
-                if st.button("🔄 Camera frozen or asking for permission? Tap to retry",
-                             use_container_width=True):
-                    st.session_state["mc_cam_retry"] = retry + 1
-                    st.rerun()
+        st.info("Tap **Browse files** → **Take Photo** (or **Camera**) to use your phone's camera.")
+        photo = st.file_uploader(
+            f"📸 Take photo — Capture {capture_num}/{TOTAL_CAPTURES}",
+            type=["jpg", "jpeg", "png"],
+            key=f"mc_photo_{capture_num}",
+        )
+        if photo is not None:
+            st.image(photo, caption=f"Capture {capture_num}/{TOTAL_CAPTURES} preview",
+                     use_container_width=True)
 
         if photo is not None:
             if st.button(f"✅ Use this photo — Capture {capture_num}/{TOTAL_CAPTURES}", type="primary", use_container_width=True):
