@@ -2,12 +2,12 @@
 # ── Mobile Phone Capture Station ──────────────────────────────
 # Allows technicians to use their phone camera directly in the
 # browser to capture collector shoe inspection photos.
-# Uses st.file_uploader() so the phone camera app takes a full-quality photo.
+# Technician takes photos in the phone camera app, then uploads one per angle.
 #
 # States:
 #   tips      → Capture tips (3-angle instructions)
 #   setup     → Technician name + Asset ID
-#   capturing → Capture 1/3, 2/3, 3/3 via phone camera
+#   capturing → Upload 3 photos (one box per angle) from the phone gallery
 #   measure   → Wear depth gauge reading (required) — then saved
 #   complete  → Session complete
 # ─────────────────────────────────────────────────────────────
@@ -291,10 +291,11 @@ def show():
             - Ensure the collector shoe fills most of the frame
             - Avoid strong shadows or direct light reflections
             - Use the rear camera for best quality
+            - Take all 3 photos in your **camera app** first — you will upload them on the next page
             """
         )
         st.warning("⚠️ All 3 captures are required — there is no skip option.")
-        st.info("📷 For each capture, tap Browse files → Take Photo to use your phone camera.")
+        st.info("📷 Take the 3 photos with your phone camera app, then upload each one on the next page.")
 
         if st.button("✅ Got it — Continue to Session Setup", type="primary", use_container_width=True):
             st.session_state["mc_state"] = "setup"
@@ -454,6 +455,8 @@ def show():
                     st.session_state["mc_captured_frames"] = []
                     st.session_state["mc_camera_ready"]    = True
                     st.session_state["mc_cam_retry"]       = 0
+                    for i in range(1, TOTAL_CAPTURES + 1):
+                        st.session_state.pop(f"mc_photo_{i}", None)
                     st.session_state["mc_state"]           = "capturing"
                     st.rerun()
 
@@ -462,85 +465,75 @@ def show():
             st.rerun()
 
     # ══════════════════════════════════════════════════════════
-    # STATE 3: Capturing
+    # STATE 3: Capturing — one upload box per angle
     # ══════════════════════════════════════════════════════════
+    # Technician takes the 3 photos with the phone's camera app, then
+    # uploads each into its angle box. (Changed 1 Dec 2026: the browser
+    # camera snapshot was low quality, and "Take Photo" from the upload
+    # box does not return the photo on Android Chrome.)
     elif state == "capturing":
-        capture_num = st.session_state["mc_capture_num"]
-        asset_id    = st.session_state["mc_asset_id"]
-        tech_name   = st.session_state["mc_tech_name"]
-        session_id  = st.session_state["mc_session_id"]
-        angle       = CAPTURE_ANGLES[capture_num - 1]
+        asset_id  = st.session_state["mc_asset_id"]
+        tech_name = st.session_state["mc_tech_name"]
 
-        st.markdown(f"### Capture {capture_num} of {TOTAL_CAPTURES}")
-        st.progress(capture_num / TOTAL_CAPTURES)
-
-        # Angle instruction card
-        st.markdown(
-            f"""<div style="background:#DCFCE7;border:2px solid #0A8A72;border-radius:12px;
-            padding:20px;text-align:center;margin:16px 0;">
-            <div style="font-size:36px;">📷</div>
-            <div style="font-size:18px;font-weight:700;color:#0A8A72;margin-top:8px;">
-            {angle}</div>
-            <div style="font-size:13px;color:#1E293B;margin-top:6px;">
-            Position your phone at this angle and take the photo below.</div>
-            <div style="font-size:12px;color:#065f52;margin-top:8px;font-weight:600;">
-            📱 Hold phone in landscape — charging port facing right</div>
-            </div>""",
-            unsafe_allow_html=True
-        )
-
+        st.markdown(f"### Upload {TOTAL_CAPTURES} Photos")
         st.markdown(f"**Asset:** {asset_id}  |  **Technician:** {tech_name}")
-
-        # Full-quality photo from the phone's own camera.
-        # On a phone, tapping "Browse files" offers "Take Photo" / "Camera".
-        # (st.camera_input was replaced on 1 Dec 2026 — its low-quality
-        # snapshot washed out wear and scuff detail and lowered AI confidence.)
-        if st.session_state.get("mc_camera_ready", True) is False:
-            st.success(f"✅ Capture {capture_num - 1}/{TOTAL_CAPTURES} saved.")
-        st.info("Tap **Browse files** → **Take Photo** (or **Camera**) to use your phone's camera.")
-        photo = st.file_uploader(
-            f"📸 Take photo — Capture {capture_num}/{TOTAL_CAPTURES}",
-            type=["jpg", "jpeg", "png"],
-            key=f"mc_photo_{capture_num}",
+        st.info(
+            "1. Take the 3 photos with your phone's **camera app** (landscape, shoe filling the frame).\n"
+            "2. Tap **Browse files** under each angle and pick the matching photo from your Gallery."
         )
-        if photo is not None:
-            st.image(photo, caption=f"Capture {capture_num}/{TOTAL_CAPTURES} preview",
-                     use_container_width=True)
 
-        if photo is not None:
-            if st.button(f"✅ Use this photo — Capture {capture_num}/{TOTAL_CAPTURES}", type="primary", use_container_width=True):
-                # Save image locally first — no YOLO yet
-                with st.spinner(f"Saving capture {capture_num}/{TOTAL_CAPTURES}..."):
-                    image_bytes = photo.getvalue()
-                    local_path, processed = _apply_pipeline(image_bytes)
+        photos = []
+        for i, angle in enumerate(CAPTURE_ANGLES, start=1):
+            st.markdown(f"**Capture {i} of {TOTAL_CAPTURES} — {angle}**")
+            ph = st.file_uploader(
+                f"Photo {i} — {angle}",
+                type=["jpg", "jpeg", "png"],
+                key=f"mc_photo_{i}",
+                label_visibility="collapsed",
+            )
+            if ph is not None:
+                st.image(ph, caption=f"Capture {i}/{TOTAL_CAPTURES} — {angle}",
+                         use_container_width=True)
+            photos.append(ph)
 
-                if local_path:
-                    # Store in session state
-                    frames = st.session_state.get("mc_captured_frames", [])
-                    frames.append(local_path)
-                    st.session_state["mc_captured_frames"] = frames
+        done = sum(p is not None for p in photos)
+        st.progress(done / TOTAL_CAPTURES)
+        st.caption(f"{done} of {TOTAL_CAPTURES} photos added")
 
-                    if capture_num < TOTAL_CAPTURES:
-                        st.session_state["mc_capture_num"]  = capture_num + 1
-                        st.session_state["mc_camera_ready"] = False
-                        st.session_state["mc_cam_retry"]    = 0
-                        st.rerun()
+        if st.button("✅ Continue to Wear Reading", type="primary",
+                     disabled=done < TOTAL_CAPTURES, use_container_width=True):
+            _discard_local_frames()
+            frames, failed = [], []
+            with st.spinner("Preparing photos..."):
+                for i, ph in enumerate(photos, start=1):
+                    local_path, _ = _apply_pipeline(ph.getvalue())
+                    if local_path:
+                        frames.append(local_path)
                     else:
-                        # All 3 captures done — ask for the wear reading next.
-                        # Nothing is saved until the reading is entered.
-                        st.session_state["mc_wear_input"] = ""
-                        st.session_state["mc_state"] = "measure"
-                        st.rerun()
-                else:
-                    st.error(f"❌ Could not process image. Please try again.")
+                        failed.append(i)
+            if failed:
+                for lp in frames:
+                    try:
+                        os.remove(lp)
+                    except OSError:
+                        pass
+                st.error(f"❌ Could not read photo {', '.join(map(str, failed))}. "
+                         "Please re-upload it as a JPG or PNG.")
+            else:
+                st.session_state["mc_captured_frames"] = frames
+                st.session_state["mc_wear_input"] = ""
+                st.session_state["mc_state"] = "measure"
+                st.rerun()
 
         if st.button("❌ Cancel Session", use_container_width=True):
             _discard_local_frames()
+            for i in range(1, TOTAL_CAPTURES + 1):
+                st.session_state.pop(f"mc_photo_{i}", None)
             st.session_state["mc_state"]      = "tips"
             st.session_state["mc_session_id"] = None
             st.session_state["mc_pending"]    = None
             st.rerun()
-        st.caption("Cancelling discards the photos taken so far. Nothing is saved until all 3 captures are done.")
+        st.caption("Nothing is saved until the wear reading is entered.")
 
     # ══════════════════════════════════════════════════════════
     # STATE 3b: Wear depth reading (required)
