@@ -353,27 +353,29 @@ def _detect_roboflow(model, image_path):
         predictions = result.get("predictions", [])
         detections  = []
 
-        # ── Focus zone filter ───────────────────────────────────
-        # Only keep detections whose centre falls within the focus
-        # zone (20%-80% of image width). Detections in the darkened
-        # left/right zones are discarded — they are suppressed visually
-        # and should not influence the defect classification.
-        image_width = int(result.get("image", {}).get("width", 0))
-        if image_width > 0:
-            focus_x_start = image_width * 0.30
-            focus_x_end   = image_width * 0.70
-        else:
-            focus_x_start = None
-            focus_x_end   = None
+        # ── Shoe-box filter ─────────────────────────────────────
+        # Keep only defect detections whose centre lies INSIDE the
+        # detected collector_shoe box, so scuff marks on the bogie or
+        # background are ignored. The collector_shoe box itself is kept
+        # (used for auto-framing). If no shoe is detected, all
+        # detections are kept and the result goes to human review as usual.
+        img_info = result.get("image", {}) or {}
+        img_w    = int(img_info.get("width", 0) or 0)
+        img_h    = int(img_info.get("height", 0) or 0)
+        shoe_box = get_shoe_bbox(predictions, img_w, img_h) if img_w and img_h else None
 
         filtered_predictions = []
         for pred in predictions:
-            cx = pred.get("x", 0)  # Roboflow x = centre of box
-            if focus_x_start is not None:
-                if cx < focus_x_start or cx > focus_x_end:
-                    log.info(f"Filtered out detection at x={cx:.0f} (outside focus zone {focus_x_start:.0f}–{focus_x_end:.0f})")
-                    continue
-            filtered_predictions.append(pred)
+            label = pred.get("class", "").lower()
+            if label in ("collector_shoe", "collector shoe") or shoe_box is None:
+                filtered_predictions.append(pred)
+                continue
+            cx, cy = pred.get("x", 0), pred.get("y", 0)
+            x1, y1, x2, y2 = shoe_box
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
+                filtered_predictions.append(pred)
+            else:
+                log.info(f"Ignored {label} at ({cx:.0f},{cy:.0f}) - outside collector shoe box")
 
         for pred in filtered_predictions:
             label = pred.get("class", "unknown")
