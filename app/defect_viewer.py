@@ -1448,9 +1448,9 @@ def _generate_word_report(supabase, records_df, date_from, date_to, progress_bar
         ("Shoes Inspected",     str(records_df["Asset ID"].nunique())),
         ("Average Confidence",  f"{avg_conf:.1f}%"),
         ("Abnormal Defects",    str(abnormal_count)),
-        ("Auto-Confirmed",      f"{auto_confirmed} (system ≥85% threshold)"),
+        ("Auto-Confirmed",      f"{auto_confirmed} (system ≥{CONFIDENCE_THRESHOLD:.0%} threshold)"),
         ("Manually Reviewed",   f"{manually_reviewed} (human verification)"),
-        ("Recorded, No Review Needed", f"{recorded_only} (scuff marks below 50%)"),
+        ("Recorded, No Review Needed", f"{recorded_only} (scuff marks below {SCUFF_MARKS_THRESHOLD:.0%})"),
     ]
     if pending_review > 0:
         summary_data.append(("Pending Review", f"{pending_review} (awaiting IC verification)"))
@@ -1477,7 +1477,7 @@ def _generate_word_report(supabase, records_df, date_from, date_to, progress_bar
 
     if recorded_only > 0:
         rec_note = doc.add_paragraph(
-            "ℹ️ Recorded, No Review Needed: scuff marks below 50% confidence are logged for the "
+            f"ℹ️ Recorded, No Review Needed: scuff marks below {SCUFF_MARKS_THRESHOLD:.0%} confidence are logged for the "
             "inspection history but are not sent for IC review. Scuff marks have minimal impact on "
             "collector shoe condition, so review effort is focused on wear, which drives rotation "
             "and replacement decisions."
@@ -2358,9 +2358,9 @@ def show():
                     .order("detected_at", desc=True) \
                     .execute()
 
-                # Filter per-defect threshold in Python (scuff marks threshold = 0.50,
-                # all others = 0.85) — avoids hardcoding CONFIDENCE_THRESHOLD in the
-                # DB query which incorrectly flags scuff marks between 0.50–0.85
+                # Filter per-defect threshold in Python (scuff marks threshold = SCUFF_MARKS_THRESHOLD,
+                # all others = CONFIDENCE_THRESHOLD) — avoids hardcoding CONFIDENCE_THRESHOLD in the
+                # DB query which incorrectly flags scuff marks between the two thresholds
                 filtered_review = [
                     r for r in (review_records.data or [])
                     if _needs_review(r.get("defect_type", ""), r.get("confidence", 0))
