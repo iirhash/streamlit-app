@@ -11,6 +11,7 @@ from core.network import get_local_ip, is_cloud
 _LOCAL_IP = "[your laptop IP]" if is_cloud() else get_local_ip()
 import time
 from datetime import datetime, timezone, timedelta
+from core.yolo_detect import CONFIDENCE_THRESHOLD, SCUFF_MARKS_THRESHOLD
 
 SGT = timezone(timedelta(hours=8))  # Singapore time — server may run on UTC
 
@@ -295,8 +296,8 @@ This ensures full surface coverage for the YOLO defect model.
 1. Open the dashboard on your mobile browser
 2. Go to **🚀 Launch Camera Stations** → **📱 Launch from Mobile Device** → **📱 Mobile Device Capture**
 3. Select the shoe ID from the dropdown
-4. Use your phone camera to capture Left 15°, Centre 0°, Right 15° shots
-5. Submit each photo — the system will run YOLO detection automatically
+4. Take the Left 15°, Centre 0° and Right 15° photos with your phone's **camera app**
+5. Upload each photo into its matching box, enter the wear depth reading, then save — the system runs YOLO detection automatically
         """)
 
     st.markdown("### 📡 Method 4 — DJI Wireless Station (Mobile Browser)")
@@ -322,22 +323,26 @@ This ensures full surface coverage for the YOLO defect model.
 
     # ── Section 5: Understanding YOLO Results ─────────────────
     st.markdown("## 🔍 5. Understanding YOLO Detection Results")
-    st.markdown("""
+    _conf_pct  = f"{CONFIDENCE_THRESHOLD:.0%}"
+    _scuff_pct = f"{SCUFF_MARKS_THRESHOLD:.0%}"
+    st.markdown(f"""
 After an image is submitted, the system runs an AI defect scan (Roboflow YOLOv11).
 
 **Result indicators:**
 
 | Icon | Meaning |
 |------|---------|
-| 🔍 ✅ **Auto-confirmed** | High confidence detection (≥85%, or ≥50% for scuff marks) — logged automatically |
-| 🔍 ⚠️ **Needs Review** | Confidence below 85% (wear, crack, corrosion) — requires IC sign-off |
+| 🔍 ✅ **Auto-confirmed** | High confidence detection (≥{_conf_pct}, or ≥{_scuff_pct} for scuff marks) — logged automatically |
+| 🔍 ⚠️ **Needs Review** | Wear detected below {_conf_pct} confidence — requires IC sign-off |
 | ✅ **No Defect** | Model found no defects above threshold |
 
-**Defect classes the model detects:**
+**Classes the model detects:**
 
-`wear` · `crack` · `scuff marks` · `corrosion` · `none`
+`collector_shoe` (locates the shoe only) · `wear` · `scuff marks`
 
-> 📌 **Scuff marks** use a lower threshold (50%) due to their subtle appearance. They are expected from normal rail contact, so they are recorded for trend tracking but **do not** enter the Needs Review queue.
+> 📌 **Crack** and **corrosion** are rarely found on the fleet, so they are not detected by the current model. Report any you see to the IC.
+
+> 📌 **Scuff marks** use a lower threshold ({_scuff_pct}) due to their subtle appearance. They are expected from normal rail contact, so they are recorded for trend tracking but **do not** enter the Needs Review queue.
 
 **What to do after detection:**
 - Auto-confirmed results are logged to the database immediately
