@@ -2346,6 +2346,42 @@ def _show_trend_scope_bar():
         st.rerun()
 
 
+def _show_no_defect_note(supabase, shoes_df):
+    """Lists shoes in the selection that have no detected defects (e.g. new shoes
+    at 0 mm), so users know why they are missing from the charts below."""
+    if shoes_df is None or shoes_df.empty:
+        return
+    in_scope = _scope_shoes(shoes_df["shoe_id"].dropna().tolist())
+    if not in_scope:
+        return
+
+    det_df = load_confidence_progression(supabase)
+    with_defects = set(det_df["asset_id"]) if not det_df.empty else set()
+    missing = [x for x in in_scope if x not in with_defects]
+    if not missing:
+        return
+
+    wear_df = load_wear_readings(supabase)
+    lines = []
+    for shoe in sorted(missing):
+        rows = wear_df[wear_df["shoe_id"] == shoe] if not wear_df.empty else wear_df
+        if rows is None or rows.empty:
+            lines.append(f"• **{shoe}** — not inspected yet")
+            continue
+        last = float(rows.iloc[-1]["wear_mm"])
+        if last == 0:
+            lines.append(f"• **{shoe}** — latest gauge reading **0 mm** (new shoe, no wear yet)")
+        else:
+            lines.append(f"• **{shoe}** — latest gauge reading **{last:g} mm**, no visual defect detected")
+
+    st.info(
+        "ℹ️ **Not shown in the charts below** — no defects have been detected on "
+        + ("this shoe" if len(in_scope) == 1 else f"{len(missing)} of {len(in_scope)} shoes")
+        + " yet. They will appear once wear or scuff marks are detected.\n\n"
+        + "\n".join(lines)
+    )
+
+
 def show():
     _inject_css()
     st.markdown("## 👟 Shoe Health Monitor")
@@ -2427,6 +2463,7 @@ def show():
 
     elif tab2:
         _show_trend_scope_bar()
+        _show_no_defect_note(supabase, shoes_df)
         st.divider()
 
         # ── YOLO Confidence Trend ──────────────────────────────
