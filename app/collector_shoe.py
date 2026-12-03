@@ -972,11 +972,20 @@ def _show_confidence_progression(supabase):
         st.info("📷 No inspection captures found for registered collector shoes yet. Use the camera station to begin capturing.")
         return
 
-    # Asset filter
+    # Limit to the LRV / shoe chosen at the top of the tab
+    defect_df = _scope_df(defect_df)
+    if defect_df.empty:
+        st.info("📷 No detections recorded yet for this selection.")
+        return
+
+    # Asset filter (only needed when more than one shoe is in view)
     assets = sorted(defect_df["asset_id"].unique().tolist())
-    selected = st.selectbox(
-        "Select asset", ["All"] + assets, key="conf_asset"
-    )
+    if len(assets) == 1:
+        selected = assets[0]
+    else:
+        selected = st.selectbox(
+            "Select shoe", ["All"] + assets, key="conf_asset"
+        )
 
     plot_df = defect_df if selected == "All" else defect_df[defect_df["asset_id"] == selected]
 
@@ -1159,12 +1168,12 @@ def _show_inspection_comparison(supabase):
     for s in sessions:
         shoe_sessions[s["asset_id"]].append(s)
 
-    shoes = sorted(shoe_sessions.keys())
+    shoes = sorted(_scope_shoes(shoe_sessions.keys()))
     if not shoes:
-        st.info("📭 No shoes with inspection data.")
+        st.info("📭 No inspections for this selection yet.")
         return
 
-    shoe_sel = st.selectbox("Select shoe", shoes, key="ic_shoe_sel")
+    shoe_sel = shoes[0] if len(shoes) == 1 else st.selectbox("Select shoe", shoes, key="ic_shoe_sel")
     this_shoe_sessions = shoe_sessions[shoe_sel]  # already sorted desc by started_at
 
     if len(this_shoe_sessions) < 2:
@@ -1326,6 +1335,12 @@ def _show_defect_heatmap(supabase):
                 lambda x: pd.Series(extract_parts(x))
             )
             df = df.dropna(subset=["lrv", "position"])
+            _sc = _trend_scope()
+            if _sc:
+                df = df[df["lrv"] == _sc["lrv"]]
+            if df.empty:
+                st.info("No defect data for this LRV yet.")
+                return
 
             SEVERITY_RANK = {
                 "none": 0, "scuff marks": 1, "wear": 2,
@@ -1419,8 +1434,12 @@ def _show_session_frequency(supabase):
                 return
 
             f1, f2     = st.columns(2)
+            df         = _scope_df(df)
+            if df.empty:
+                st.info("No inspection sessions for this selection yet.")
+                return
             assets     = sorted(df["asset_id"].dropna().unique().tolist())
-            selected   = f1.selectbox("Select asset", ["All"] + assets, key="sf_asset")
+            selected   = assets[0] if len(assets) == 1 else f1.selectbox("Select shoe", ["All"] + assets, key="sf_asset")
             granularity = f2.radio("View by", ["Week", "Day"], horizontal=True, key="sf_gran")
 
             plot_df = df if selected == "All" else df[df["asset_id"] == selected]
@@ -1507,8 +1526,12 @@ def _show_detection_frequency(supabase):
                 st.info("No defect detection data yet.")
                 return
 
+            df       = _scope_df(df)
+            if df.empty:
+                st.info("No detections for this selection yet.")
+                return
             assets   = sorted(df["asset_id"].unique().tolist())
-            selected = st.selectbox("Select asset", ["All"] + assets, key="freq_asset")
+            selected = assets[0] if len(assets) == 1 else st.selectbox("Select shoe", ["All"] + assets, key="freq_asset")
             plot_df  = df if selected == "All" else df[df["asset_id"] == selected]
 
             freq = plot_df.groupby("defect_type").size().reset_index(name="count")
@@ -2086,7 +2109,10 @@ def _show_defect_breakdown_per_shoe(supabase):
             st.info("No defect records linked to shoes yet.")
             return
 
-        df = pd.DataFrame(flat)
+        df = _scope_df(pd.DataFrame(flat), col="shoe_id")
+        if df.empty:
+            st.info("No defect records for this selection yet.")
+            return
         pivot = (
             df.groupby(["shoe_id", "defect_type"])
             .size()
@@ -2225,6 +2251,101 @@ def _show_recent_sessions_log(supabase):
         st.error(f"Could not load inspection sessions: {e}")
 
 
+# ──────────────────────────────────────────────────────────────────────────────
+# Trends & Analysis — choose LRV and shoe first (added 3 Dec 2026)
+# ──────────────────────────────────────────────────────────────────────────────
+_TREND_WIDGET_KEYS = ("conf_asset", "sf_asset", "freq_asset", "ic_shoe_sel")
+
+
+def _lrv_of(shoe_id):
+    """'CS-LRV17--A2' -> 'LRV17'."""
+    try:
+        return str(shoe_id).split("-")[1]
+    except Exception:
+        return None
+
+
+def _trend_scope():
+    """Returns the confirmed selection {'lrv':..., 'shoe':...} or None."""
+    return st.session_state.get("trend_scope")
+
+
+def _scope_shoes(shoe_ids):
+    """Filters a list/iterable of shoe IDs to the confirmed LRV / shoe."""
+    sc = _trend_scope()
+    if not sc:
+        return list(shoe_ids)
+    if sc["shoe"] != "ALL":
+        return [x for x in shoe_ids if x == sc["shoe"]]
+    return [x for x in shoe_ids if _lrv_of(x) == sc["lrv"]]
+
+
+def _scope_df(df, col="asset_id"):
+    """Filters a dataframe column of shoe IDs to the confirmed LRV / shoe."""
+    if df is None or df.empty or not _trend_scope():
+        return df
+    keep = set(_scope_shoes(df[col].dropna().unique().tolist()))
+    return df[df[col].isin(keep)]
+
+
+def _clear_trend_widgets():
+    for k in _TREND_WIDGET_KEYS:
+        st.session_state.pop(k, None)
+
+
+def _show_trend_selector(shoes_df):
+    """Step 1 of the Trends tab — pick an LRV and a shoe, then confirm."""
+    st.markdown('<div class="section-header">Select LRV and Collector Shoe</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-intro">Choose which LRV and shoe to analyse. '
+                'Only the charts for your selection will be shown.</div>', unsafe_allow_html=True)
+
+    if shoes_df is None or shoes_df.empty:
+        st.info("📭 No collector shoes registered yet.")
+        return
+
+    ids  = shoes_df["shoe_id"].dropna().tolist()
+    lrvs = sorted({_lrv_of(x) for x in ids if _lrv_of(x)},
+                  key=lambda v: int("".join(c for c in v if c.isdigit()) or 0))
+    if not lrvs:
+        st.info("📭 No collector shoes registered yet.")
+        return
+
+    c1, c2 = st.columns(2)
+    lrv = c1.selectbox("LRV", lrvs, key="trend_lrv_pick")
+    order = ["+A1", "-A1", "+A2", "-A2", "+B3", "-B3", "+B4", "-B4"]
+    lrv_shoes = sorted([x for x in ids if _lrv_of(x) == lrv],
+                       key=lambda x: order.index(x[len(f"CS-{lrv}-"):]) if x[len(f"CS-{lrv}-"):] in order else 99)
+    shoe_opts = ["ALL"] + lrv_shoes
+    shoe = c2.selectbox(
+        "Collector shoe", shoe_opts, key="trend_shoe_pick",
+        format_func=lambda x: f"All shoes on {lrv} ({len(lrv_shoes)})" if x == "ALL" else x,
+    )
+
+    if st.button("✅ Show charts", type="primary", use_container_width=True, key="trend_confirm"):
+        _clear_trend_widgets()
+        st.session_state["trend_scope"] = {"lrv": lrv, "shoe": shoe}
+        st.session_state["cs_active_tab"] = 1
+        st.rerun()
+
+
+def _show_trend_scope_bar():
+    """Shows the current selection with a button to go back and change it."""
+    sc = _trend_scope()
+    label = f"{sc['lrv']} · all shoes" if sc["shoe"] == "ALL" else f"{sc['lrv']} · {sc['shoe']}"
+    c1, c2 = st.columns([4, 1])
+    c1.markdown(
+        f"""<div style="background:#EFF6FF;border:1px solid #1A6FB5;border-radius:8px;
+        padding:10px 14px;font-size:14px;color:#1E3A5F;">
+        📍 Showing: <b>{label}</b></div>""",
+        unsafe_allow_html=True,
+    )
+    if c2.button("← Change LRV / shoe", use_container_width=True, key="trend_reset"):
+        st.session_state.pop("trend_scope", None)
+        _clear_trend_widgets()
+        st.session_state["cs_active_tab"] = 1
+        st.rerun()
+
+
 def show():
     _inject_css()
     st.markdown("## 👟 Shoe Health Monitor")
@@ -2301,7 +2422,12 @@ def show():
     # ══════════════════════════════════════════════════════════
     # TAB 2 — TRENDS & ANALYSIS
     # ══════════════════════════════════════════════════════════
-    if tab2:
+    if tab2 and not _trend_scope():
+        _show_trend_selector(shoes_df)
+
+    elif tab2:
+        _show_trend_scope_bar()
+        st.divider()
 
         # ── YOLO Confidence Trend ──────────────────────────────
         st.markdown('<div class="section-header">Visual Wear Progression (YOLO Confidence Trend)</div>', unsafe_allow_html=True)
