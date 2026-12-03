@@ -90,7 +90,7 @@ MODEL_INFO = {
 }
 
 # ── Confidence threshold ───────────────────────────────────────
-CONFIDENCE_THRESHOLD        = 0.85  # default threshold for all defects
+CONFIDENCE_THRESHOLD        = 0.80  # default threshold for all defects (lowered from 0.85 on 3 Dec 2026 after v12 depot tests)
 SCUFF_MARKS_THRESHOLD       = 0.50  # lower threshold for scuff marks — visually subtle defect
 
 # ── Auto-Retrain Pipeline Settings ────────────────────────────
