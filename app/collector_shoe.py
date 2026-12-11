@@ -1833,8 +1833,15 @@ def _event_between(ev, shoe, start, end):
 
 
 def _show_maintenance_form(supabase, shoe_id):
-    """Small form to log a rotation or replacement for one shoe."""
+    """Small form to log a rotation or replacement for one shoe.
+    Messages are shown OUTSIDE the expander: after a form submit the expander
+    collapses again, which would hide any success or error message inside it."""
     from datetime import date
+    flash_key = f"maint_flash_{shoe_id}"
+    flash = st.session_state.pop(flash_key, None)
+    if flash:
+        (st.success if flash[0] == "ok" else st.error)(flash[1])
+
     with st.expander("🔧 Log rotation / replacement"):
         with st.form(f"maint_form_{shoe_id}", clear_on_submit=True):
             st.caption(f"Record a maintenance event for **{shoe_id}** so the drop in wear is labelled on the chart.")
@@ -1847,21 +1854,23 @@ def _show_maintenance_form(supabase, shoe_id):
                                          value=0.0, step=0.01, format="%.2f")
             done_by = st.text_input("Done by", value=st.session_state.get("full_name", ""))
             notes = st.text_input("Notes (optional)", placeholder="e.g. night maintenance, swapped with +B3")
-            if st.form_submit_button("💾 Save event", type="primary"):
-                try:
-                    supabase.table("shoe_maintenance_events").insert({
-                        "shoe_id": shoe_id,
-                        "event_date": ev_date.isoformat(),
-                        "event_type": ev_type,
-                        "wear_after_mm": float(wear_after) if known else None,
-                        "done_by": done_by.strip() or None,
-                        "notes": notes.strip() or None,
-                    }).execute()
-                    load_maintenance_events.clear()
-                    st.success(f"✅ {MAINT_TYPES[ev_type]} event saved for {shoe_id}.")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Could not save the event: {e}")
+            submitted = st.form_submit_button("💾 Save event", type="primary")
+
+    if submitted:
+        try:
+            supabase.table("shoe_maintenance_events").insert({
+                "shoe_id": shoe_id,
+                "event_date": ev_date.isoformat(),
+                "event_type": ev_type,
+                "wear_after_mm": float(wear_after) if known else None,
+                "done_by": done_by.strip() or None,
+                "notes": notes.strip() or None,
+            }).execute()
+            load_maintenance_events.clear()
+            st.session_state[flash_key] = ("ok", f"✅ {MAINT_TYPES[ev_type]} event saved for {shoe_id}.")
+            st.rerun()
+        except Exception as e:
+            st.error(f"❌ Could not save the event: {e}")
 
 
 def _wear_card_html(row, prev_wear, rotation_mm, event=None):
