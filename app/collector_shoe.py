@@ -1800,7 +1800,70 @@ def load_wear_readings(_sb):
         return pd.DataFrame()
 
 
-def _wear_card_html(row, prev_wear, rotation_mm):
+# Roles allowed to log a rotation or replacement (management is view-only)
+MAINT_LOG_ROLES = ("technician", "ic")
+MAINT_TYPES = {"rotated": "Rotated", "replaced": "Replaced"}
+
+
+@st.cache_data(ttl=60)
+def load_maintenance_events(_sb):
+    """Rotation / replacement events from shoe_maintenance_events, oldest first.
+    Returns an empty DataFrame if the table does not exist yet, so the page
+    still works before the SQL has been run."""
+    try:
+        r = _sb.table("shoe_maintenance_events") \
+            .select("shoe_id, event_date, event_type, wear_after_mm, done_by, notes") \
+            .order("event_date", desc=False).execute()
+        if not r.data:
+            return pd.DataFrame()
+        ev = pd.DataFrame(r.data)
+        ev["event_date"] = pd.to_datetime(ev["event_date"]).dt.date
+        return ev
+    except Exception:
+        return pd.DataFrame()
+
+
+def _event_between(ev, shoe, start, end):
+    """Latest event for `shoe` dated after `start` and on/before `end` (dates)."""
+    if ev.empty or start is None:
+        return None
+    m = ev[(ev["shoe_id"] == shoe) & (ev["event_date"] > start) & (ev["event_date"] <= end)]
+    return None if m.empty else m.iloc[-1]
+
+
+def _show_maintenance_form(supabase, shoe_id):
+    """Small form to log a rotation or replacement for one shoe."""
+    from datetime import date
+    with st.expander("🔧 Log rotation / replacement"):
+        with st.form(f"maint_form_{shoe_id}", clear_on_submit=True):
+            st.caption(f"Record a maintenance event for **{shoe_id}** so the drop in wear is labelled on the chart.")
+            ev_date = st.date_input("Date done", value=date.today(), max_value=date.today(),
+                                    format="DD/MM/YYYY")
+            ev_type = st.radio("Type", list(MAINT_TYPES.keys()),
+                               format_func=lambda k: MAINT_TYPES[k], horizontal=True)
+            known = st.checkbox("I have the depth gauge reading after the work")
+            wear_after = st.number_input("Wear after (mm)", min_value=0.0, max_value=ORIGINAL_DEPTH_MM,
+                                         value=0.0, step=0.01, format="%.2f")
+            done_by = st.text_input("Done by", value=st.session_state.get("full_name", ""))
+            notes = st.text_input("Notes (optional)", placeholder="e.g. night maintenance, swapped with +B3")
+            if st.form_submit_button("💾 Save event", type="primary"):
+                try:
+                    supabase.table("shoe_maintenance_events").insert({
+                        "shoe_id": shoe_id,
+                        "event_date": ev_date.isoformat(),
+                        "event_type": ev_type,
+                        "wear_after_mm": float(wear_after) if known else None,
+                        "done_by": done_by.strip() or None,
+                        "notes": notes.strip() or None,
+                    }).execute()
+                    load_maintenance_events.clear()
+                    st.success(f"✅ {MAINT_TYPES[ev_type]} event saved for {shoe_id}.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Could not save the event: {e}")
+
+
+def _wear_card_html(row, prev_wear, rotation_mm, event=None):
     sev   = row["physical_severity"] or "none"
     color = SEVERITY_COLOR.get(sev, "#64748B")
     wear  = float(row["wear_mm"])
@@ -1854,6 +1917,10 @@ def _wear_card_html(row, prev_wear, rotation_mm):
     else:
         d = wear - prev_wear
         change = f"{d:+.1f} mm since last reading"
+        if event is not None:
+            change += (f"<br><span style='color:#7C3AED;font-size:11px;'>"
+                       f"🔧 {MAINT_TYPES.get(event['event_type'], 'Maintenance')} "
+                       f"{pd.Timestamp(event['event_date']).strftime('%d %b')}</span>")
 
     when = row["inspected_at"].tz_convert("Asia/Singapore").strftime("%d %b %Y %H:%M")
     tech = row.get("technician_name") or "—"
@@ -1921,7 +1988,11 @@ def _show_physical_wear(supabase, shoes_df, rotation_mm):
     sel = st.selectbox("Select shoe", shoes + ["All shoes"], key="wear_trend_shoe")
     show_shoes = shoes if sel == "All shoes" else [sel]
 
+    events = load_maintenance_events(supabase)
     card_col, chart_col = st.columns([1, 2.6], gap="medium")
+
+    def _sgt_date(ts):
+        return ts.tz_convert("Asia/Singapore").date()
 
     # ── Latest reading card(s) ─────────────────────────────────
     with card_col:
@@ -1929,7 +2000,15 @@ def _show_physical_wear(supabase, shoes_df, rotation_mm):
             hist = df[df["shoe_id"] == shoe]
             latest = hist.iloc[-1]
             prev = float(hist.iloc[-2]["wear_mm"]) if len(hist) > 1 else None
-            st.markdown(_wear_card_html(latest, prev, rotation_mm), unsafe_allow_html=True)
+            ev = None
+            if len(hist) > 1:
+                ev = _event_between(events, shoe, _sgt_date(hist.iloc[-2]["inspected_at"]),
+                                    _sgt_date(latest["inspected_at"]))
+            st.markdown(_wear_card_html(latest, prev, rotation_mm, ev), unsafe_allow_html=True)
+
+        # Technicians and ICs can log a rotation / replacement for one shoe
+        if sel != "All shoes" and st.session_state.get("role") in MAINT_LOG_ROLES:
+            _show_maintenance_form(supabase, sel)
 
     # ── Wear over time chart ───────────────────────────────────
     with chart_col:
@@ -1958,8 +2037,28 @@ def _show_physical_wear(supabase, shoes_df, rotation_mm):
                        range=[0, max(6.0, float(plot_df["wear_mm"].max()) + 0.5)]),
             legend=dict(orientation="h", y=-0.2),
         )
+
+        # Mark logged rotations / replacements on the chart. Shapes and
+        # annotations are added separately (add_vline's own annotation does
+        # not work reliably on date axes).
+        shown_ev = events[events["shoe_id"].isin(show_shoes)] if not events.empty else events
+        for _, e in shown_ev.iterrows():
+            x = pd.Timestamp(e["event_date"]).tz_localize("Asia/Singapore") + pd.Timedelta(hours=12)
+            fig.add_shape(type="line", x0=x, x1=x, xref="x", y0=0, y1=1, yref="paper",
+                          line=dict(color="#7C3AED", width=1.5, dash="dot"))
+            label = MAINT_TYPES.get(e["event_type"], "Maintenance")
+            if len(show_shoes) > 1:
+                label = f"{label} {e['shoe_id'].split('-')[-1]}"
+            fig.add_annotation(x=x, y=1, xref="x", yref="paper", text=label, showarrow=False,
+                               yanchor="bottom", font=dict(size=10, color="white"),
+                               bgcolor="#7C3AED", borderpad=3)
+
         st.plotly_chart(fig, use_container_width=True)
-        st.caption("A drop in wear is expected only after a rotation or replacement.")
+        if shown_ev.empty:
+            st.caption("A drop in wear is expected only after a rotation or replacement.")
+        else:
+            st.caption("🔧 Purple lines mark logged rotations or replacements. "
+                       "A drop in wear is expected only after one of these.")
 
 
 def _show_last_inspected_summary(supabase):
