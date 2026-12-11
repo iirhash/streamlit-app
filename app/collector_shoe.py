@@ -1800,8 +1800,9 @@ def load_wear_readings(_sb):
         return pd.DataFrame()
 
 
-# Roles allowed to log a rotation or replacement (management is view-only)
-MAINT_LOG_ROLES = ("technician", "ic")
+# Who can log a rotation or replacement: technicians (technician view, not
+# logged in, role None) and ICs. Management is view-only.
+MAINT_LOG_ROLES = (None, "ic")
 MAINT_TYPES = {"rotated": "Rotated", "replaced": "Replaced"}
 
 
